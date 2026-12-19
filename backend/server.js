@@ -13,16 +13,26 @@ const adminRoutes = require('./routes/adminRoutes');
 const app = express();
 
 // ── CORS ──────────────────────────────────────────────────────────
-// Allow all origins in dev; in production, set ALLOWED_ORIGIN env var
-const allowedOrigin = process.env.ALLOWED_ORIGIN || true; // true = echo origin
-app.use(
-  cors({
-    origin: allowedOrigin,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: true,
-  })
-);
+// Production origins must be explicitly allowlisted. Local origins are
+// enabled only outside production.
+const configuredOrigins = (process.env.ALLOWED_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set(configuredOrigins);
+if (process.env.NODE_ENV !== 'production') {
+  ['http://localhost:3000', 'http://localhost:5173', 'http://127.0.0.1:3000']
+    .forEach((origin) => allowedOrigins.add(origin));
+}
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+    return callback(new Error('Origin is not allowed by CORS'));
+  },
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true,
+}));
 
 // ── Body parsers ──────────────────────────────────────────────────
 app.use(express.json());
@@ -55,7 +65,12 @@ app.use((err, req, res, next) => {
 
 // ── Database + Server ─────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/nearby_explorer';
+const MONGO_URI = process.env.MONGO_URI;
+
+if (!MONGO_URI || !process.env.JWT_SECRET) {
+  console.error('MONGO_URI and JWT_SECRET must be configured before startup.');
+  process.exit(1);
+}
 
 mongoose
   .connect(MONGO_URI)
@@ -66,5 +81,6 @@ mongoose
     });
   })
   .catch((err) => {
-    console.error('❌ MongoDB connection error:', err);
+    console.error('❌ MongoDB connection error:', err.message);
+    process.exit(1);
   });
