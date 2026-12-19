@@ -6,36 +6,45 @@ const UserPlace = require('../models/UserPlace');
 // @access  Private
 exports.getNearbyPlaces = async (req, res) => {
   try {
-    const { latitude, longitude, keyword } = req.body;
+    const { latitude, longitude, keyword } = req.body || {};
+    const lat = Number(latitude);
+    const lng = Number(longitude);
 
-    if (!latitude || !longitude) {
-      return res.status(400).json({ message: 'Please provide latitude and longitude' });
+    if (latitude === undefined || latitude === null || latitude === '' ||
+        longitude === undefined || longitude === null || longitude === '' ||
+        !Number.isFinite(lat) || !Number.isFinite(lng) ||
+        lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return res.status(400).json({ message: 'Valid latitude and longitude are required' });
+    }
+    if (keyword !== undefined && (typeof keyword !== 'string' || keyword.length > 100)) {
+      return res.status(400).json({ message: 'Keyword must be a string of at most 100 characters' });
     }
 
-    const radius = 5000; // 5 km
     const apiKey = process.env.GOOGLE_PLACES_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({ message: 'Google Places service is not configured' });
+    }
 
-    // Construct URL conditionally based on keyword
-    let url = `https://maps.googleapis.com/maps/api/place/nearbysearch/json?location=${latitude},${longitude}&key=${apiKey}`;
+    // Build query parameters separately so values are safely encoded.
+    const params = { location: `${lat},${lng}`, key: apiKey };
     
     // The strict types supported by Google Places Legacy
     const strictLegacyTypes = ['restaurant', 'hindu_temple', 'park', 'cafe', 'shopping_mall', 'hospital', 'gas_station', 'tourist_attraction'];
 
     if (keyword) {
       if (strictLegacyTypes.includes(keyword)) {
-        // Safe to use distance ranking with valid legacy types
-        url += `&type=${encodeURIComponent(keyword)}&rankby=distance`;
+        params.type = keyword;
+        params.rankby = 'distance';
       } else {
-        // For non-legacy types (like EV Charging), fallback to keyword text search with radius
-        url += `&keyword=${encodeURIComponent(keyword)}&radius=5000`;
+        params.keyword = keyword;
+        params.radius = 5000;
       }
     } else {
-      // For "All", we must provide a radius (5km)
-      url += `&radius=5000`; 
+      params.radius = 5000;
     }
 
     // Call Google Places API
-    const response = await axios.get(url);
+    const response = await axios.get('https://maps.googleapis.com/maps/api/place/nearbysearch/json', { params });
 
     res.json(response.data.results);
   } catch (error) {
@@ -51,9 +60,16 @@ exports.getPlaceDetails = async (req, res) => {
   try {
     const placeId = req.params.id;
     const apiKey = process.env.GOOGLE_PLACES_API_KEY;
+    if (!placeId || placeId.length > 200) {
+      return res.status(400).json({ message: 'A valid place ID is required' });
+    }
+    if (!apiKey) {
+      return res.status(503).json({ message: 'Google Places service is not configured' });
+    }
 
     const response = await axios.get(
-      `https://maps.googleapis.com/maps/api/place/details/json?place_id=${placeId}&key=${apiKey}`
+      'https://maps.googleapis.com/maps/api/place/details/json',
+      { params: { place_id: placeId, key: apiKey } }
     );
 
     res.json(response.data.result);
@@ -68,13 +84,21 @@ exports.getPlaceDetails = async (req, res) => {
 // @access  Private
 exports.createUserPlace = async (req, res) => {
   try {
-    const { name, category, address, latitude, longitude } = req.body;
+    const { name, category, address, latitude, longitude } = req.body || {};
     const userId = req.user.id;
+    const lat = Number(latitude);
+    const lng = Number(longitude);
 
-    // Validation
-    if (!name || !category || !address || !latitude || !longitude) {
-      return res.status(400).json({ 
-        message: 'Please provide all required fields: name, category, address, latitude, longitude' 
+    // Accept valid zero coordinates; reject missing, non-numeric, or out-of-range values.
+    if (typeof name !== 'string' || !name.trim() ||
+        typeof category !== 'string' || !category.trim() ||
+        typeof address !== 'string' || !address.trim() ||
+        latitude === undefined || latitude === null || latitude === '' ||
+        longitude === undefined || longitude === null || longitude === '' ||
+        !Number.isFinite(lat) || !Number.isFinite(lng) ||
+        lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return res.status(400).json({
+        message: 'Provide a name, valid category, address, and valid latitude/longitude coordinates'
       });
     }
 
@@ -83,8 +107,8 @@ exports.createUserPlace = async (req, res) => {
       userId,
       category,
       location: {
-        latitude: { $gte: latitude - 0.001, $lte: latitude + 0.001 },
-        longitude: { $gte: longitude - 0.001, $lte: longitude + 0.001 },
+        latitude: { $gte: lat - 0.001, $lte: lat + 0.001 },
+        longitude: { $gte: lng - 0.001, $lte: lng + 0.001 },
       },
     });
 
@@ -105,12 +129,12 @@ exports.createUserPlace = async (req, res) => {
     // Create new place
     const userPlace = new UserPlace({
       userId,
-      name,
-      category,
-      address,
+      name: name.trim(),
+      category: category.trim(),
+      address: address.trim(),
       location: {
-        latitude,
-        longitude,
+        latitude: lat,
+        longitude: lng,
       },
       images,
       approved: false,
